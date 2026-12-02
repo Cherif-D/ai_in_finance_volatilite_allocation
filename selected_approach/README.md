@@ -37,6 +37,21 @@ Les sorties locales se trouvent dans `data/modeles/baseline_A/` :
 - `previsions_test.png` compare les prévisions à la volatilité réalisée
   sur une échelle logarithmique.
 
-## Comparaisons prévues
+## Évaluation multi-ensembles, backtest et interprétation (étapes 6 et 7)
 
-Notebook du modèle final : références (persistance, EWMA, GARCH), Ridge, forêt aléatoire et XGBoost sur A, A + Cboe et A + surface, puis scores (MAE, RMSE, QLIKE, R²), backtest de la règle a = min(1, 8 % / σ̂) et interprétation.
+Cette suite prolonge `scripts/05_baseline.py` en comparant sur dates communes les ensembles **A** (historique), **A + VIX/VIX3M**, **A + B** (surface implicite Bloomberg), **A + B + C** (volatilité locale de Dupire), ainsi qu'un contrôle **2013–2025** incluant les 5 indices Cboe temps réel (`vix9d`, `vix`, `vix3m`, `vix6m`, `skew`).
+
+Avant d'exécuter le script ou le notebook, placer les deux fichiers privés Bloomberg dans `data/prepare/` (`variables_B.csv` et `variables_C.csv`, ignorés par `.gitignore`). Depuis la racine du dépôt :
+
+```powershell
+.venv\Scripts\python.exe -m pip install notebook ipykernel
+.venv\Scripts\python.exe -m unittest discover -s tests -v
+.venv\Scripts\python.exe scripts/06_evaluation_backtest_shap.py
+```
+
+*(Sous macOS, XGBoost nécessite OpenMP : `brew install libomp`.)*
+
+- `src/evaluation_backtest.py` : fonctions réutilisables (découpages purgés, métriques MAE/RMSE/QLIKE/R², estimation GARCH(1,1), calibration ML + smearing de Duan sur le train, backtest `a = min(1, 8 % / σ̂)` avec dérive des poids, cash T-bill et frais, extraction TreeSHAP/Ridge/Forêt).
+- `tests/test_backtest.py` : 4 tests unitaires vérifiant le calendrier d'exécution sans fuite (`s → s+1 → s+2`), le plafonnement sans emprunt, les frais et l'additivité TreeSHAP.
+- `scripts/06_evaluation_backtest_shap.py` : exécute les comparaisons hors échantillon, le backtest quotidien (5 pb) et la variante à 21 séances (sensibilité 0/5/10/20 pb, plus variantes `_duan` sur Ridge), et exporte les tableaux CSV et figures PNG dans `data/modeles/evaluation_complete/`.
+- `selected_approach/02_evaluation_backtest_interpretation.ipynb` : notebook final exécuté présentant les tableaux, graphiques (scores, richesse, drawdown, exposition, sensibilité aux frais, TreeSHAP) et l'interprétation économique.
