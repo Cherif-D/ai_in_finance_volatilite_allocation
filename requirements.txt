@@ -18,5 +18,6 @@ scikit-learn==1.8.0
 scipy==1.18.1               # inversion de Black-Scholes (contrôle par les options expirées)
 xgboost==3.2.0
 matplotlib==3.11.2           # graphiques de calibration et de prévision
+seaborn==0.13.2              # graphiques du notebook d'exploration (étape 2)
 
 # Le document de passation (docs/latex/) se compile avec XeLaTeX, installé hors de Python.
