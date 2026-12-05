@@ -4,15 +4,17 @@
 
 # 1. Informations sur le projet
 
-- **Titre du projet :** Prévision de la volatilité d'un panier 60 % SPY / 40 % IEF et allocation pilotée par le risque
-- **Nom du groupe :** [à compléter]
+- **Titre du projet :** Apport des informations de volatilité implicite et locale issues des options dans la prévision du risque et l'allocation d'un portefeuille actions-obligations
+- **Nom du groupe :** Groupe 9
 - **Membres du groupe :**
   - Mamadou Cherif DIALLO
-  - [à compléter]
-  - [à compléter]
+  - Julio RUBIO
+  - Hermes SORO
+  - Maxime WISOTZKI
 - **Cours :** AI In Finance
 - **Enseignants :** Nicolas De Roux et Mohamed EL FAKIR
 - **Date de rendu :** 6 décembre 2026
+- **Soutenance :** 9 décembre 2026, de 9 h 15 à 9 h 30
 
 ---
 
