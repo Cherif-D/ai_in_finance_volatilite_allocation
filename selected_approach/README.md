@@ -52,6 +52,18 @@ Avant d'exécuter le script ou le notebook, placer les deux fichiers privés Blo
 *(Sous macOS, XGBoost nécessite OpenMP : `brew install libomp`.)*
 
 - `src/evaluation_backtest.py` : fonctions réutilisables (découpages purgés, métriques MAE/RMSE/QLIKE/R², estimation GARCH(1,1), calibration ML + smearing de Duan sur le train, backtest `a = min(1, 8 % / σ̂)` avec dérive des poids, cash T-bill et frais, extraction TreeSHAP/Ridge/Forêt).
-- `tests/test_backtest.py` : 4 tests unitaires vérifiant le calendrier d'exécution sans fuite (`s → s+1 → s+2`), le plafonnement sans emprunt, les frais et l'additivité TreeSHAP.
+- `tests/test_backtest.py` : vérifie notamment que modifier les cibles de test ne change ni la calibration ni les prévisions. Les autres contrôles couvrent l'exécution (`s → s+1 → s+2`), le plafonnement, les frais et l'additivité TreeSHAP.
 - `scripts/06_evaluation_backtest_shap.py` : exécute les comparaisons hors échantillon, le backtest quotidien (5 pb) et la variante à 21 séances (sensibilité 0/5/10/20 pb, plus variantes `_duan` sur Ridge), et exporte les tableaux CSV et figures PNG dans `data/modeles/evaluation_complete/`.
 - `selected_approach/02_evaluation_backtest_interpretation.ipynb` : notebook final exécuté présentant les tableaux, graphiques (scores, richesse, drawdown, exposition, sensibilité aux frais, TreeSHAP) et l'interprétation économique.
+
+Les scripts 05 et 06 utilisent le même code de calibration. Le script 06 ajuste
+les hyperparamètres séparément pour chaque ensemble, sur la même grille et les
+mêmes dates au sein de chaque comparaison. Les fichiers `variables.csv`,
+`decoupages.csv`, `calibration.csv` et `predictions_test_2012_2025.csv` permettent de
+vérifier les colonnes utilisées, la purge, les résultats des essais et les prévisions.
+Le backtest conserve les poids en cours lorsqu'un signal manque à une date de
+réallocation. Les stratégies peuvent donc traiter différemment les dates où une
+surface est indisponible. Le pas de 21 séances correspond à l'horizon de la cible.
+Le pas quotidien réutilise la même prévision mensuelle pour une règle de
+réallocation plus fréquente. Les variantes Duan constituent un diagnostic avec
+un facteur estimé sur les résidus d'apprentissage.

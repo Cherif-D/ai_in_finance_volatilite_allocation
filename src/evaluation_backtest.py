@@ -29,10 +29,31 @@ GRILLES_MODELES = {
 }
 
 
+def verifier_cibles(cibles: pd.DataFrame, seances: pd.DatetimeIndex) -> None:
+    """Vérifie les dates de réalisation et la cohérence des deux unités de cible."""
+    calendrier = seances.to_series()
+    for colonne, decalage in (("execution", 1), ("fin_cible", HORIZON + 1)):
+        attendu = calendrier.shift(-decalage).reindex(cibles.index).astype(cibles[colonne].dtype)
+        if not cibles[colonne].equals(attendu):
+            raise ValueError(f"Dates incohérentes dans {colonne}.")
+    disponible = cibles.fin_cible.notna()
+    variance = cibles.loc[disponible, "variance_21j_ann"]
+    if (cibles.loc[~disponible, ["variance_21j_ann", "vol_21j_ann"]].notna().any().any()
+            or not np.isfinite(variance).all() or not (variance > 0).all()
+            or not np.allclose(np.sqrt(variance), cibles.loc[disponible, "vol_21j_ann"],
+                               rtol=1e-8, atol=0)):
+        raise ValueError("Cibles manquantes, non positives ou incohérentes.")
+
+
 def scores_prevision(observe: pd.Series | np.ndarray, predit: pd.Series | np.ndarray) -> dict[str, float]:
     """Calcule MAE (vol), RMSE (vol), QLIKE (variance) et R² (vol) sur des variances annualisées."""
+    if isinstance(observe, pd.Series) and isinstance(predit, pd.Series) and not observe.index.equals(predit.index):
+        raise ValueError("Les dates des cibles et des prévisions doivent correspondre.")
     obs = np.asarray(observe, dtype=float)
     pred = np.asarray(predit, dtype=float)
+    if (obs.shape != pred.shape or obs.size < 2 or not np.isfinite(obs).all()
+            or not np.isfinite(pred).all() or (obs <= 0).any() or (pred <= 0).any()):
+        raise ValueError("Les scores exigent des variances positives, finies et alignées.")
     erreur = np.sqrt(pred) - np.sqrt(obs)
     ratio = obs / pred
     return {
@@ -50,6 +71,9 @@ def decoupages_purges(
 ) -> list[tuple[str, pd.DatetimeIndex, pd.DatetimeIndex]]:
     """Construit la validation croissante purgée (2015–2019) puis le découpage train/test."""
     fin = fin_cible.loc[index_valide]
+    if (not index_valide.is_monotonic_increasing or not index_valide.is_unique
+            or not (fin > fin.index).all()):
+        raise ValueError("Signaux et fins de cible incohérents pour le découpage.")
     entrainement = index_valide[fin < debut_test]
     test = index_valide[index_valide >= debut_test]
     decoupages = []
@@ -60,6 +84,8 @@ def decoupages_purges(
         validation = entrainement[(entrainement >= debut) & (entrainement < fin_an)]
         decoupages.append((str(annee), apprentissage, validation))
     decoupages.append(("test", entrainement, test))
+    if any(len(train) < 2 or len(evaluation) < 2 for _, train, evaluation in decoupages):
+        raise ValueError("Échantillon insuffisant pour un découpage.")
     return decoupages
 
 
@@ -108,6 +134,10 @@ def calibrer_et_prevoir(
     X_backtest: pd.DataFrame | None = None,
 ) -> tuple[dict, pd.DataFrame, pd.DataFrame | None, dict]:
     """Calibre Ridge, Forêt aléatoire et XGBoost sur log(y) par QLIKE croissante purgée."""
+    if (not X.index.equals(y.index) or not X.columns.is_unique
+            or not np.isfinite(X.to_numpy()).all()
+            or not np.isfinite(y).all() or not (y > 0).all()):
+        raise ValueError("Les variables et les cibles d'apprentissage doivent être alignées et finies.")
     log_y = np.log(y)
     folds = decoupages[:-1]
     _, entrainement, test = decoupages[-1]
@@ -118,18 +148,25 @@ def calibrer_et_prevoir(
     infos_retenus = {}
 
     if X_backtest is not None:
-        valides_bt = X_backtest.notna().all(axis=1)
+        if not X_backtest.columns.equals(X.columns):
+            raise ValueError("Les variables de simulation doivent correspondre à celles de l'apprentissage.")
+        valides_bt = np.isfinite(X_backtest).all(axis=1)
 
     for nom, (construire, grille) in GRILLES_MODELES.items():
         candidats = []
+        essais = []
         for params in ParameterGrid(grille):
             morceaux = []
-            for _, train, validation in folds:
+            for periode, train, validation in folds:
                 modele = construire(params).fit(X.loc[train], log_y.loc[train])
                 predit = pd.Series(np.exp(modele.predict(X.loc[validation])), index=validation)
                 morceaux.append(predit)
+                essais.append({"periode": periode, "parametres": str(params), **params,
+                               **scores_prevision(y.loc[validation], predit)})
             concat = pd.concat(morceaux)
-            qlike_cv = scores_prevision(y.loc[concat.index], concat)["qlike"]
+            bilan = scores_prevision(y.loc[concat.index], concat)
+            essais.append({"periode": "2015-2019", "parametres": str(params), **params, **bilan})
+            qlike_cv = bilan["qlike"]
             candidats.append((qlike_cv, params))
 
         cv_qlike, meilleurs_params = min(candidats, key=lambda c: c[0])
@@ -149,6 +186,7 @@ def calibrer_et_prevoir(
             "parametres": meilleurs_params,
             "cv_qlike": float(cv_qlike),
             "facteur_duan_train": facteur_duan,
+            "essais": essais,
         }
 
     return modeles_ajustes, predictions_test, predictions_bt, infos_retenus
@@ -168,8 +206,8 @@ def simuler_portefeuille(
     if len(marche) < 3:
         raise ValueError("La fenêtre de marché doit contenir au moins 3 séances.")
     colonnes_req = ["spy_return", "ief_return", "cash_tbill_rendement_jour"]
-    if marche[colonnes_req].isna().any().any():
-        raise ValueError("Les séries de marché et de cash ne doivent contenir aucun NaN.")
+    if not np.isfinite(marche[colonnes_req].to_numpy()).all():
+        raise ValueError("Les séries de marché et de cash doivent être finies.")
     if pas_reallocation < 1:
         raise ValueError("pas_reallocation doit être >= 1.")
 

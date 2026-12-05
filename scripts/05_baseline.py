@@ -5,20 +5,15 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from matplotlib.figure import Figure
-from scipy.optimize import minimize
-from scipy.signal import lfilter
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.linear_model import Ridge
-from sklearn.metrics import r2_score
-from sklearn.model_selection import ParameterGrid
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
-from xgboost import XGBRegressor
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from portefeuille.config import (  # noqa: E402
     ETUDE, HORIZON, POIDS_IEF, POIDS_SPY, PREPARE, SEANCES, SEANCES_PAR_AN,
+)
+
+from src.evaluation_backtest import (  # noqa: E402
+    calibrer_et_prevoir, decoupages_purges, estimer_garch, scores_prevision, verifier_cibles,
 )
 
 DEBUT_TEST = pd.Timestamp("2020-01-01")
@@ -35,68 +30,12 @@ def charger():
         raise ValueError("Les CSV préparés ne correspondent pas au calendrier NYSE attendu.")
     if a.shape[1] != 13 or not np.isfinite(a.to_numpy()).all():
         raise ValueError("Les 13 variables historiques doivent être complètes et finies.")
-    calendrier = SEANCES.to_series()
-    for colonne, decalage in (("execution", 1), ("fin_cible", HORIZON + 1)):
-        attendu = calendrier.shift(-decalage).reindex(ETUDE).astype(cibles[colonne].dtype)
-        if not cibles[colonne].equals(attendu):
-            raise ValueError(f"Dates incohérentes dans {colonne}.")
+    verifier_cibles(cibles, SEANCES)
     disponible = cibles.fin_cible.notna()
-    variance = cibles.loc[disponible, CIBLE]
-    if (cibles.loc[~disponible, [CIBLE, "vol_21j_ann"]].notna().any().any()
-            or not np.isfinite(variance).all() or not (variance > 0).all()
-            or not np.allclose(np.sqrt(variance), cibles.loc[disponible, "vol_21j_ann"],
-                               rtol=1e-8, atol=0)):
-        raise ValueError("Cibles manquantes, non positives ou incohérentes hors fin de série.")
     rendements = (POIDS_SPY * prix.spy_return + POIDS_IEF * prix.ief_return).iloc[1:]
     if not np.isfinite(rendements).all():
         raise ValueError("Rendements manquants ou non finis après l'amorçage.")
     return a.loc[disponible], cibles.loc[disponible], rendements
-
-
-def scores(observe, predit):
-    erreur = np.sqrt(predit) - np.sqrt(observe)
-    ratio = observe / predit
-    return {
-        "mae_vol_points": 100 * np.abs(erreur).mean(),
-        "rmse_vol_points": 100 * np.sqrt(np.mean(erreur**2)),
-        "qlike": np.mean(ratio - np.log(ratio) - 1),
-        "r2_vol": r2_score(np.sqrt(observe), np.sqrt(predit)),
-    }
-
-
-def garch(rendements, dates, borne):
-    """Estime le GARCH avant la borne et filtre les rendements connus au signal."""
-    carres = (100 * rendements).pow(2)
-    historique = carres.loc[carres.index < borne].to_numpy()
-    initiale = historique.mean()
-
-    def variances(parametres, observations):
-        omega, alpha, beta = parametres
-        entrees = np.r_[0., omega + alpha * observations]
-        filtre, _ = lfilter([1.], [1., -beta], entrees, zi=[initiale])
-        return filtre
-
-    def perte(parametres):
-        variance = variances(parametres, historique)[:-1]
-        return np.mean(np.log(variance) + historique / variance)
-
-    resultat = minimize(
-        perte, [0.05 * initiale, 0.05, 0.9], method="SLSQP",
-        bounds=[(1e-8, None), (0., 0.999), (0., 0.999)],
-        constraints=[{"type": "ineq", "fun": lambda p: 0.999 - p[1] - p[2]}],
-    )
-    if not resultat.success:
-        raise RuntimeError(f"Échec de l'estimation GARCH avant {borne.date()} ({resultat.message}).")
-    omega, alpha, beta = resultat.x
-    persistance = alpha + beta
-    long_terme = omega / (1 - persistance)
-    prochain = pd.Series(variances(resultat.x, carres.to_numpy())[1:], index=carres.index)
-    # La cible commence au deuxième rendement après le signal.
-    facteur = np.mean(persistance ** np.arange(1, HORIZON + 1))
-    prevision = long_terme + (prochain.loc[dates] - long_terme) * facteur
-    return prevision * SEANCES_PAR_AN / 100**2, dict(
-        omega=float(omega), alpha=float(alpha), beta=float(beta),
-    )
 
 
 def tracer(calibration, retenus, predictions):
@@ -159,17 +98,8 @@ def tracer(calibration, retenus, predictions):
 def main():
     a, cibles, rendements = charger()
     y = cibles[CIBLE]
-    log_y = np.log(y)
-    test = a.index[a.index >= DEBUT_TEST]
-    entrainement = a.index[cibles.fin_cible < DEBUT_TEST]
-    decoupages = []
-    for annee in range(2015, 2020):
-        debut = pd.Timestamp(annee, 1, 1)
-        fin = pd.Timestamp(annee + 1, 1, 1)
-        apprentissage = a.index[cibles.fin_cible < debut]
-        validation = entrainement[(entrainement >= debut) & (entrainement < fin)]
-        decoupages.append((str(annee), apprentissage, validation))
-    decoupages.append(("test", entrainement, test))
+    decoupages = decoupages_purges(a.index, cibles.fin_cible, DEBUT_TEST)
+    _, _, test = decoupages[-1]
     audit = pd.DataFrame([
         {"periode": periode, "n_train": len(train), "n_evaluation": len(evaluer),
          "derniere_fin_cible_train": cibles.loc[train, "fin_cible"].max(),
@@ -179,15 +109,6 @@ def main():
     print(f"{len(a)} cibles utilisables sur {len(ETUDE)} séances, {a.shape[1]} variables A.")
     print(audit.to_string(index=False), flush=True)
 
-    modeles = {
-        "ridge": (lambda p: make_pipeline(StandardScaler(), Ridge(**p)),
-                  {"alpha": [0.1, 1., 10., 100., 300., 1000., 3000., 10000., 30000.]}),
-        "foret": (lambda p: RandomForestRegressor(n_estimators=200, random_state=42, **p),
-                  {"max_depth": [1, 2, 3, 6, 10], "min_samples_leaf": [5, 10, 30]}),
-        "xgboost": (lambda p: XGBRegressor(random_state=42, n_jobs=1, **p),
-                    {"max_depth": [1, 2, 3, 4], "learning_rate": [0.01, 0.03, 0.1],
-                     "n_estimators": [25, 50, 100, 250]}),
-    }
     predictions = cibles.loc[test].copy()
     references = {
         "ewma": SEANCES_PAR_AN * rendements.pow(2).ewm(alpha=0.06, adjust=False).mean(),
@@ -195,7 +116,7 @@ def main():
     }
     for nom, serie in references.items():
         predictions[nom] = serie.loc[test]
-    predictions["garch"], parametres_garch = garch(rendements, test, DEBUT_TEST)
+    predictions["garch"], parametres_garch = estimer_garch(rendements, test, DEBUT_TEST)
     calibration = []
     retenus = {"persistance": {}, "ewma": {"lambda": 0.94}, "garch": parametres_garch}
     folds = decoupages[:-1]
@@ -205,38 +126,23 @@ def main():
         for periode, _, validation in folds:
             params = retenus[nom]
             if nom == "garch":
-                predit, params = garch(rendements, validation, pd.Timestamp(int(periode), 1, 1))
+                predit, params = estimer_garch(rendements, validation, pd.Timestamp(int(periode), 1, 1))
             else:
                 predit = references[nom].loc[validation]
             morceaux.append(predit)
             calibration.append({"modele": nom, "parametres": str(params),
-                                "periode": periode, **scores(y.loc[validation], predit)})
+                                "periode": periode, **scores_prevision(y.loc[validation], predit)})
         predit = pd.concat(morceaux)
         calibration.append({"modele": nom, "parametres": "réestimé par pli" if nom == "garch" else str(params),
-                            "periode": "2015-2019", **scores(y.loc[predit.index], predit)})
-    for nom, (construire, grille) in modeles.items():
-        candidats = []
-        for params in ParameterGrid(grille):
-            morceaux = []
-            for periode, train, validation in folds:
-                modele = construire(params).fit(a.loc[train], log_y.loc[train])
-                predit = pd.Series(np.exp(modele.predict(a.loc[validation])), index=validation)
-                morceaux.append(predit)
-                calibration.append({"modele": nom, "parametres": str(params),
-                                    "periode": periode, **params,
-                                    **scores(y.loc[validation], predit)})
-            predit = pd.concat(morceaux)
-            bilan = scores(y.loc[predit.index], predit)
-            calibration.append({"modele": nom, "parametres": str(params),
-                                "periode": "2015-2019", **params, **bilan})
-            candidats.append((bilan["qlike"], params))
-        _, params = min(candidats, key=lambda candidat: candidat[0])
-        retenus[nom] = params
-        modele = construire(params).fit(a.loc[entrainement], log_y.loc[entrainement])
-        predictions[nom] = np.exp(modele.predict(a.loc[test]))
+                            "periode": "2015-2019", **scores_prevision(y.loc[predit.index], predit)})
+    _, predictions_ml, _, infos = calibrer_et_prevoir(a, y, decoupages)
+    predictions = predictions.join(predictions_ml)
+    for nom, info in infos.items():
+        retenus[nom] = info["parametres"]
+        calibration.extend({"modele": nom, **essai} for essai in info["essais"])
 
     bilan = pd.DataFrame([
-        {"modele": nom, "parametres": str(params), **scores(y.loc[test], predictions[nom])}
+        {"modele": nom, "parametres": str(params), **scores_prevision(y.loc[test], predictions[nom])}
         for nom, params in retenus.items()
     ]).sort_values("qlike")
     SORTIE.mkdir(parents=True, exist_ok=True)

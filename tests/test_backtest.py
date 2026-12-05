@@ -2,6 +2,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -15,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from portefeuille import features  # noqa: E402
 from src.evaluation_backtest import (  # noqa: E402
+    calibrer_et_prevoir,
+    decoupages_purges,
     extraire_shap_et_importances,
     scores_prevision,
     simuler_portefeuille,
@@ -23,6 +26,26 @@ from src.evaluation_backtest import (  # noqa: E402
 
 class TestBacktestEtEvaluation(unittest.TestCase):
     """Vérifie le calendrier sans fuite, les frais, la dérive et l'additivité SHAP."""
+
+    def test_purge_et_calibration_sans_cibles_test(self):
+        dates = pd.bdate_range("2014-01-01", "2020-03-31")
+        fins = dates.to_series().shift(-22).dropna()
+        decoupages = decoupages_purges(fins.index, fins)
+        for _, train, evaluer in decoupages:
+            self.assertLess(fins.loc[train].max(), evaluer.min())
+        _, train, _ = decoupages[-1]
+        self.assertEqual(len(fins.loc["2019-01-01":"2019-12-31"]) - (train.year == 2019).sum(), 22)
+        x = pd.DataFrame({"signal": np.arange(len(fins), dtype=float)}, index=fins.index)
+        y = pd.Series(0.01 + 0.001 * np.sin(x.signal / 20), index=x.index)
+        y_modifie = y.copy()
+        y_modifie.loc[fins >= pd.Timestamp("2020-01-01")] *= 100
+        grilles = {"ridge": (lambda p: make_pipeline(StandardScaler(), Ridge(**p)), {"alpha": [1., 10.]})}
+        with patch("src.evaluation_backtest.GRILLES_MODELES", grilles):
+            modeles, avant, _, infos = calibrer_et_prevoir(x, y, decoupages)
+            _, apres, _, infos_modifiees = calibrer_et_prevoir(x, y_modifie, decoupages)
+        pd.testing.assert_frame_equal(avant, apres)
+        self.assertEqual(infos, infos_modifiees)
+        np.testing.assert_allclose(modeles["ridge"].named_steps["standardscaler"].mean_, x.loc[train].mean())
 
     def test_calendrier_execution_et_absence_de_fuite(self):
         """Un saut de prix à l'achat (s+1) est exclu ; modifier le futur ne change pas le passé."""

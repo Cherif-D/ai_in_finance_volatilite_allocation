@@ -9,7 +9,7 @@ from matplotlib.figure import Figure
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from portefeuille.config import (  # noqa: E402
-    ETUDE, HORIZON, POIDS_IEF, POIDS_SPY, PREPARE, SEANCES, SEANCES_PAR_AN,
+    DIFFUSION_VIX9D_VIX6M, ETUDE, HORIZON, POIDS_IEF, POIDS_SPY, PREPARE, SEANCES, SEANCES_PAR_AN,
 )
 from portefeuille.utilitaires import ecrire_csv  # noqa: E402
 from src.evaluation_backtest import (  # noqa: E402
@@ -20,6 +20,7 @@ from src.evaluation_backtest import (  # noqa: E402
     metriques_portefeuille,
     scores_prevision,
     simuler_portefeuille,
+    verifier_cibles,
 )
 
 DEBUT_TEST = pd.Timestamp("2020-01-01")
@@ -44,8 +45,13 @@ def charger_donnees():
             raise ValueError("Les fichiers préparés ne correspondent pas au calendrier ETUDE.")
     if not prix.index.equals(SEANCES):
         raise ValueError("prix_etf_et_spx.csv ne correspond pas au calendrier SEANCES.")
+    if (a.shape[1], b.shape[1], c.shape[1]) != (13, 8, 8):
+        raise ValueError("Nombre de variables inattendu pour A, B ou C.")
+    verifier_cibles(cibles, SEANCES)
 
     rendements = (POIDS_SPY * prix.spy_return + POIDS_IEF * prix.ief_return).iloc[1:]
+    if not np.isfinite(rendements).all():
+        raise ValueError("Rendements manquants ou non finis après l'amorçage.")
     return a, b, c, quotidien, cibles, rendements
 
 
@@ -218,8 +224,8 @@ def main() -> None:
         "A_B_C": a.join(b).join(c),
     }
     valide_2012 = (
-        a.notna().all(axis=1) & b.notna().all(axis=1) & c.notna().all(axis=1)
-        & quotidien[COLS_VIX_2].notna().all(axis=1) & cibles.fin_cible.notna()
+        np.isfinite(ensembles_2012["A_B_C"]).all(axis=1)
+        & np.isfinite(quotidien[COLS_VIX_2]).all(axis=1) & cibles.fin_cible.notna()
     )
     dates_2012 = a.index[valide_2012]
     decoupages_2012 = decoupages_purges(dates_2012, cibles.fin_cible, DEBUT_TEST)
@@ -233,6 +239,7 @@ def main() -> None:
     preds_sous_periodes = {nom: preds_ref_test[nom] for nom in ("persistance", "ewma", "garch")}
     lignes_smearing = []
     modeles_par_ensemble = {}
+    essais = []
 
     dates_bt_signals = a.index[a.index >= DEBUT_TEST]
     vols_bt = {
@@ -248,6 +255,8 @@ def main() -> None:
         modeles_par_ensemble[nom_ens] = mods
 
         for nom_mod, info in infos.items():
+            essais.extend({"comparaison": "2012-2025", "ensemble": nom_ens,
+                           "modele": nom_mod, **essai} for essai in info["essais"])
             pred = preds_t[nom_mod]
             sc = scores_prevision(y.loc[test_2012], pred)
             lignes_scores.append({
@@ -283,10 +292,13 @@ def main() -> None:
     ecrire_csv(scores_2012_df, SORTIE / "scores_2012_2025.csv", index_label=None)
     ecrire_csv(sous_periodes_df, SORTIE / "scores_sous_periodes.csv", index_label=None)
     ecrire_csv(smearing_df, SORTIE / "diagnostic_smearing.csv", index_label=None)
+    ecrire_csv(cibles.loc[test_2012].join(pd.DataFrame(preds_sous_periodes)),
+               SORTIE / "predictions_test_2012_2025.csv", index_label="date")
 
     # 2. Contrôle dédié 2013–2025 (5 indices Cboe temps réel)
     valide_2013 = (
-        valide_2012 & quotidien["vix9d_vix6m_diffuses"] & quotidien[COLS_CBOE_5].notna().all(axis=1)
+        valide_2012 & (quotidien.index >= DIFFUSION_VIX9D_VIX6M)
+        & np.isfinite(quotidien[COLS_CBOE_5]).all(axis=1)
     )
     dates_2013 = a.index[valide_2013]
     decoupages_2013 = decoupages_purges(dates_2013, cibles.fin_cible, DEBUT_TEST)
@@ -304,6 +316,8 @@ def main() -> None:
     for nom_ens, X_ens in ensembles_2013.items():
         _, preds_t, _, infos = calibrer_et_prevoir(X_ens.loc[dates_2013], y.loc[dates_2013], decoupages_2013)
         for nom_mod, info in infos.items():
+            essais.extend({"comparaison": "2013-2025", "ensemble": nom_ens,
+                           "modele": nom_mod, **essai} for essai in info["essais"])
             lignes_2013.append({
                 "ensemble": nom_ens,
                 "modele": nom_mod,
@@ -313,6 +327,21 @@ def main() -> None:
             })
     scores_2013_df = pd.DataFrame(lignes_2013).sort_values("qlike").reset_index(drop=True)
     ecrire_csv(scores_2013_df, SORTIE / "scores_controle_2013_2025.csv", index_label=None)
+    ecrire_csv(pd.DataFrame(essais), SORTIE / "calibration.csv", index_label=None)
+    audit = [
+        {"comparaison": comparaison, "periode": periode, "n_train": len(train),
+         "n_evaluation": len(evaluation), "dernier_signal_train": train.max(),
+         "derniere_fin_cible_train": cibles.loc[train, "fin_cible"].max(),
+         "premier_signal_evaluation": evaluation.min(), "dernier_signal_evaluation": evaluation.max()}
+        for comparaison, decoupages in (("2012-2025", decoupages_2012), ("2013-2025", decoupages_2013))
+        for periode, train, evaluation in decoupages
+    ]
+    ecrire_csv(pd.DataFrame(audit), SORTIE / "decoupages.csv", index_label=None)
+    ecrire_csv(pd.DataFrame([
+        {"comparaison": comparaison, "ensemble": nom, "variable": col}
+        for comparaison, ensembles in (("2012-2025", ensembles_2012), ("2013-2025", ensembles_2013))
+        for nom, variables in ensembles.items() for col in variables.columns
+    ]), SORTIE / "variables.csv", index_label=None)
 
     # 3. Backtest du portefeuille 60/40 + Cash (2020–2025)
     marche_bt = quotidien.loc["2020-01-02":, ["spy_return", "ief_return", "cash_tbill_rendement_jour"]]
@@ -389,10 +418,10 @@ def main() -> None:
     tracer_figures(scores_2012_df, trajectoires_1j, resume_abc)
 
     # 5. Synthèse console
-    print("\n1. Scores de prévision 2012–2025 (test 2020–2025, 1 484 séances communes)")
+    print(f"\n1. Scores de prévision 2012–2025 (test 2020–2025, {len(test_2012)} séances communes)")
     print(scores_2012_df.round(4).to_string(index=False))
 
-    print("\n2. Contrôle 2013–2025 (5 indices Cboe temps réel, 1 483 séances de test)")
+    print(f"\n2. Contrôle 2013–2025 (5 indices Cboe temps réel, {len(test_2013)} séances de test)")
     print(scores_2013_df.round(4).to_string(index=False))
 
     print("\n3. Scores par sous-période (QLIKE et MAE en points de volatilité)")
