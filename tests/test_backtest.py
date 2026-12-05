@@ -17,10 +17,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from portefeuille import features  # noqa: E402
 from src.evaluation_backtest import (  # noqa: E402
     calibrer_et_prevoir,
+    colonnes_har,
     decoupages_purges,
     extraire_shap_et_importances,
+    facteur_duan,
     scores_prevision,
     simuler_portefeuille,
+    transformer_variables,
 )
 
 
@@ -143,6 +146,43 @@ class TestBacktestEtEvaluation(unittest.TestCase):
         resume, shap_df = extraire_shap_et_importances(modeles, X.iloc[:20], familles)
         self.assertAlmostEqual(resume["part_shap_xgb_pct"].sum(), 100.0, places=5)
         self.assertEqual(shap_df.shape, (20, 4))
+
+
+class TestSpecificationDesModeles(unittest.TestCase):
+    """Variables en log-variance, correction de Duan et colonnes du HAR."""
+
+    def test_variables_en_log_variance(self):
+        """Variances → ln(v) ; volatilités en % → ln((σ/100)²) ; le reste inchangé."""
+        X = pd.DataFrame({"var_panier_5": [0.04, 0.0], "semivar_baisse_21": [0.01, 0.02],
+                          "iv_30j_100spot_pct": [20., 10.], "vix": [25., 12.], "vl_30j_95spot_pct": [30., 15.],
+                          "rend_panier_21": [-0.05, 0.02], "skew": [130., 120.], "pente_60j_30j_points": [-1., 0.5]})
+        T = transformer_variables(X)
+        self.assertAlmostEqual(T.var_panier_5.iloc[0], np.log(0.04))
+        self.assertAlmostEqual(T.var_panier_5.iloc[1], np.log(1e-8))        # plancher : jamais −∞
+        self.assertAlmostEqual(T.iv_30j_100spot_pct.iloc[0], np.log(0.2 ** 2))
+        self.assertAlmostEqual(T.vix.iloc[1], np.log(0.12 ** 2))
+        self.assertAlmostEqual(T.vl_30j_95spot_pct.iloc[0], np.log(0.3 ** 2))
+        for col in ("rend_panier_21", "skew", "pente_60j_30j_points"):
+            pd.testing.assert_series_equal(T[col], X[col])
+        self.assertTrue(np.isfinite(T.to_numpy()).all())
+
+    def test_facteur_de_duan(self):
+        """Résidus log-normaux de variance s² : facteur ≈ exp(s²/2) ; corrigée, la moyenne est juste."""
+        rng = np.random.default_rng(3)
+        residus = rng.normal(0., 0.5, size=200_000)
+        f = facteur_duan(residus, np.zeros_like(residus))
+        self.assertAlmostEqual(f, np.exp(0.5 ** 2 / 2), places=2)
+        # Sans correction, la prévision exp(0) = 1 est la médiane ; corrigée, elle vaut la moyenne de y.
+        self.assertAlmostEqual(f * np.exp(0.0), np.mean(np.exp(residus)), places=12)
+
+    def test_colonnes_du_har(self):
+        """HAR : les trois variances du panier, puis les variables d'options présentes, dans l'ordre."""
+        colonnes = ["corr_spy_ief_21", "var_panier_63", "skew_30j_points", "var_panier_5", "var_panier_21",
+                    "iv_30j_100spot_pct", "vl_30j_100spot_pct", "iv_60j_95spot_pct"]
+        self.assertEqual(colonnes_har(colonnes), ["var_panier_5", "var_panier_21", "var_panier_63",
+                                                  "iv_30j_100spot_pct", "skew_30j_points", "vl_30j_100spot_pct"])
+        self.assertEqual(colonnes_har(["var_panier_5", "var_panier_21", "var_panier_63", "vix", "vix3m"]),
+                         ["var_panier_5", "var_panier_21", "var_panier_63", "vix"])
 
 
 if __name__ == "__main__":

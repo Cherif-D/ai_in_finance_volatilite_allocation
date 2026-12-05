@@ -8,18 +8,22 @@ Depuis la racine du dépôt, après installation des dépendances de `requiremen
 .venv\Scripts\python.exe scripts/05_baseline.py
 ```
 
-Le script lit les CSV préparés du dépôt. Ridge, forêt aléatoire et XGBoost
-apprennent le logarithme de la variance annualisée du panier 60/40. Le script
-reconvertit leurs prévisions par exponentiation et sélectionne les hyperparamètres
-sur la QLIKE moyenne de toutes les prévisions de validation 2015–2019. Chaque
+Le script lit les CSV préparés du dépôt. HAR, Ridge, forêt aléatoire et XGBoost
+apprennent le logarithme de la variance annualisée du panier 60/40, à partir de
+variables elles aussi en logarithme (variances → ln v ; volatilités en % → ln((σ/100)²)).
+Leurs prévisions sont reconverties par exponentiation **puis corrigées par le facteur
+de Duan**, estimé sur l'apprentissage de chaque pli : sans lui, exp(ŷ) donne la médiane
+et sous-estime la variance. Les hyperparamètres sont choisis sur la QLIKE de ces
+prévisions corrigées, pour toutes les validations 2015–2019. Chaque
 année de validation utilise une fenêtre d'apprentissage croissante dont toutes
 les cibles sont terminées avant le 1er janvier. Les cibles de validation doivent
 aussi être terminées avant 2020. Les paramètres retenus sont réestimés sur
 l'apprentissage purgé avant 2020, puis évalués sur les signaux 2020–2025 avec
 cible observable.
 
-Les références sont la variance historique sur 21 séances, l'EWMA avec
-λ = 0,94 et le GARCH(1,1) à moyenne nulle. Ce dernier est estimé sur les
+Le HAR (Corsi, 2009) est une régression linéaire de la log-variance future sur les
+log-variances du panier à 5, 21 et 63 séances. Les références sont la variance
+historique sur 21 séances, l'EWMA avec λ = 0,94 et le GARCH(1,1) à moyenne nulle. Ce dernier est estimé sur les
 rendements quotidiens du panier avant 2020 puis met son état à jour à chaque
 clôture avec les rendements connus. Sa prévision moyenne couvre les rendements
 des séances signal +2 à signal +22, conformément à la cible.
@@ -51,10 +55,19 @@ Avant d'exécuter le script ou le notebook, placer les deux fichiers privés Blo
 
 *(Sous macOS, XGBoost nécessite OpenMP : `brew install libomp`.)*
 
-- `src/evaluation_backtest.py` : fonctions réutilisables (découpages purgés, métriques MAE/RMSE/QLIKE/R², estimation GARCH(1,1), calibration ML + smearing de Duan sur le train, backtest `a = min(1, 8 % / σ̂)` avec dérive des poids, cash T-bill et frais, extraction TreeSHAP/Ridge/Forêt).
-- `tests/test_backtest.py` : vérifie notamment que modifier les cibles de test ne change ni la calibration ni les prévisions. Les autres contrôles couvrent l'exécution (`s → s+1 → s+2`), le plafonnement, les frais et l'additivité TreeSHAP.
-- `scripts/06_evaluation_backtest_shap.py` : exécute les comparaisons hors échantillon, le backtest quotidien (5 pb) et la variante à 21 séances (sensibilité 0/5/10/20 pb, plus variantes `_duan` sur Ridge), et exporte les tableaux CSV et figures PNG dans `data/modeles/evaluation_complete/`.
+- `src/evaluation_backtest.py` : fonctions réutilisables (découpages purgés, métriques MAE/RMSE/QLIKE/R², estimation GARCH(1,1), passage des variables en log-variance, calibration HAR/Ridge/Forêt/XGBoost avec correction de Duan appliquée à toutes les prévisions, backtest `a = min(1, 8 % / σ̂)` avec dérive des poids, cash T-bill et frais, extraction TreeSHAP/Ridge/Forêt). Le HAR reçoit les variances du panier et, selon l'ensemble, le VIX, l'IV au cours, la pente et le skew (B), la volatilité locale et son skew (C).
+- `tests/test_backtest.py` : 8 tests unitaires vérifiant que modifier les cibles de test ne change ni la calibration ni les prévisions, le calendrier d'exécution sans fuite (`s → s+1 → s+2`), le plafonnement sans emprunt, les frais, l'additivité TreeSHAP, le passage en log-variance, le facteur de Duan et les colonnes du HAR.
+- `scripts/06_evaluation_backtest_shap.py` : exécute les comparaisons hors échantillon, le backtest quotidien (5 pb) et la variante à 21 séances (sensibilité 0/5/10/20 pb), et exporte les tableaux CSV et figures PNG dans `data/modeles/evaluation_complete/`.
 - `selected_approach/02_evaluation_backtest_interpretation.ipynb` : notebook final exécuté présentant les tableaux, graphiques (scores, richesse, drawdown, exposition, sensibilité aux frais, TreeSHAP) et l'interprétation économique.
+
+## Correction du 5 décembre 2026
+
+Les premières versions passaient les variances aux modèles **en niveau** et n'appliquaient la correction de
+Duan qu'en diagnostic. Résultat : des prévisions qui explosaient en crise (R² de −3 pour Ridge) et aucun
+modèle d'apprentissage au niveau des références. Les variables sont désormais en log-variance, toutes les
+prévisions sont corrigées par Duan, et le HAR sert de modèle linéaire de référence. Les rapports PDF du
+1er et du 2 décembre (`docs/pdf/`) décrivent l'ancienne version ; les chiffres à jour sont ceux du notebook
+`02_evaluation_backtest_interpretation.ipynb` et des CSV produits par les scripts 05 et 06.
 
 Les scripts 05 et 06 utilisent le même code de calibration. Le script 06 ajuste
 les hyperparamètres séparément pour chaque ensemble, sur la même grille et les
@@ -65,5 +78,5 @@ Le backtest conserve les poids en cours lorsqu'un signal manque à une date de
 réallocation. Les stratégies peuvent donc traiter différemment les dates où une
 surface est indisponible. Le pas de 21 séances correspond à l'horizon de la cible.
 Le pas quotidien réutilise la même prévision mensuelle pour une règle de
-réallocation plus fréquente. Les variantes Duan constituent un diagnostic avec
-un facteur estimé sur les résidus d'apprentissage.
+réallocation plus fréquente. La correction de Duan est appliquée à toutes les prévisions ; le fichier
+`diagnostic_smearing.csv` compare chaque prévision à sa version sans correction.

@@ -80,7 +80,7 @@ def tracer(calibration, retenus, predictions):
     figure = Figure(figsize=(12, 7), layout="constrained")
     axes = figure.subplots(2, 1, sharex=True, sharey=True)
     for axe, noms, titre in zip(
-        axes, (("persistance", "ewma", "garch"), ("ridge", "foret", "xgboost")),
+        axes, (("persistance", "ewma", "garch"), ("har", "ridge", "foret", "xgboost")),
         ("Références", "Modèles ML calibrés"), strict=True,
     ):
         axe.plot(predictions.index, 100 * predictions.vol_21j_ann, color="black",

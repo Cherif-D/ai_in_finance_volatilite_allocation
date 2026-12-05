@@ -137,16 +137,15 @@ Toutes les variables sont numériques et forment une **série temporelle quotidi
 
 ## Modèles choisis
 
-*Étapes 5 à 7 en cours.*
-
-- **Références simples :** persistance (volatilité des 21 dernières séances), EWMA (RiskMetrics), GARCH(1,1).
-- **Modèles d'apprentissage :** régression Ridge, forêt aléatoire, XGBoost, entraînés sur le logarithme de la variance.
+- **Références simples :** persistance (volatilité des 21 dernières séances), EWMA (RiskMetrics, λ = 0,94), GARCH(1,1).
+- **Modèles d'apprentissage :** HAR (régression linéaire sur les log-variances du panier à 5, 21 et 63 séances, plus les variables d'options de l'ensemble), Ridge, forêt aléatoire et XGBoost. Tous apprennent le logarithme de la variance, à partir de variables elles aussi en logarithme, et leurs prévisions sont corrigées par le facteur de Duan (sans lui, revenir du logarithme donne la médiane et sous-estime la variance).
+- **Code :** `scripts/05_baseline.py` (A seul), `scripts/06_evaluation_backtest_shap.py` (A, A + VIX, A + B, A + B + C, backtest, SHAP), fonctions communes dans `src/evaluation_backtest.py`, synthèse dans `selected_approach/02_evaluation_backtest_interpretation.ipynb`.
 
 ## Stratégie de modélisation
 
 - **Références d'abord :** un modèle d'apprentissage n'a d'intérêt que s'il bat la persistance et l'EWMA, qui sont déjà de bonnes prévisions.
 - **Même modèle, plusieurs ensembles de variables (A, A + Cboe, A + B, A + B + C) :** c'est une expérience contrôlée qui isole l'apport des options, puis celui de la volatilité locale.
-- **Découpage dans le temps :** apprentissage jusqu'à fin 2019 (avec purge), test à partir de 2020, pour tous les ensembles. En contrôle, A + B universitaire sur 2017–2023 (par exemple apprentissage 2017–2020, test 2021–2023).
+- **Découpage dans le temps :** apprentissage 2012–2019 purgé (1 990 séances), test 2020–2025 (1 484 séances), sur les mêmes dates pour tous les ensembles. Contrôle 2013–2025 avec les 5 indices Cboe publiés en temps réel.
 - **Réglages :** choisis par validation glissante sur 2015–2019, jamais sur la période de test.
 
 ## Métriques d'évaluation
@@ -155,6 +154,24 @@ Toutes les variables sont numériques et forment une **série temporelle quotidi
 - **QLIKE** sur la variance : la métrique de référence pour comparer des prévisions de volatilité. Elle reste fiable quand la cible est mesurée avec du bruit et punit davantage une sous-estimation du risque.
 - **R²** : la part de la variation de la cible que le modèle explique.
 - **Backtest :** volatilité réalisée de la stratégie, ratio de Sharpe et perte maximale, comparés au panier 60/40 toujours investi.
+
+## Résultats principaux (test 2020–2025)
+
+| Modèle | QLIKE | MAE (points) | R² |
+|---|---|---|---|
+| HAR + VIX | 0,505 | 3,04 | 0,237 |
+| HAR + B (IV Bloomberg) | 0,509 | 3,01 | 0,245 |
+| GARCH(1,1) | 0,515 | 3,15 | 0,223 |
+| HAR + B + C | 0,526 | 3,08 | 0,199 |
+| Ridge A + B + C | 0,608 | 3,08 | 0,160 |
+| EWMA | 0,623 | 3,80 | −0,057 |
+| Persistance | 0,632 | 3,85 | −0,172 |
+| HAR, passé seul (A) | 0,682 | 3,26 | 0,067 |
+
+- **B apporte nettement plus que A :** à modèle égal, les options font baisser la QLIKE de 25 % (HAR : 0,682 → 0,509).
+- **Avec les options, un modèle linéaire simple rejoint GARCH** et le dépasse légèrement sur le test, surtout pendant le krach de 2020. L'écart est faible, et GARCH restait meilleur sur la validation 2015–2019.
+- **C n'apporte rien de plus que B.** La forêt et XGBoost restent en dessous : un arbre ne prévoit pas de volatilité plus haute que celles vues en 2012–2019.
+- **Backtest :** toutes les stratégies pilotées ramènent le risque près de 8 % et réduisent la perte maximale (−17 à −19 %, contre −21 % pour le 60/40 fixe). Le Sharpe reste proche de celui du 60/40 fixe ; GARCH a le meilleur (0,59).
 
 ---
 

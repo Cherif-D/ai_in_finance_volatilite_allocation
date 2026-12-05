@@ -1,4 +1,9 @@
-"""Étapes 6 et 7 : évaluation multi-ensembles (A, Cboe, B, C), backtest 60/40 + cash et SHAP."""
+"""Étapes 6 et 7 : évaluation multi-ensembles (A, Cboe, B, C), backtest 60/40 + cash et SHAP.
+
+Modèles : HAR, Ridge, forêt aléatoire et XGBoost, sur variables en log-variance et prévisions
+corrigées par le facteur de Duan (voir ``src/evaluation_backtest.py``), plus les références
+persistance, EWMA et GARCH(1,1).
+"""
 import sys
 from pathlib import Path
 
@@ -20,6 +25,7 @@ from src.evaluation_backtest import (  # noqa: E402
     metriques_portefeuille,
     scores_prevision,
     simuler_portefeuille,
+    transformer_variables,
     verifier_cibles,
 )
 
@@ -127,10 +133,10 @@ def tracer_figures(scores_df, trajectoires_bt, shap_abc):
     axes = fig.subplots(1, 2)
     ensembles = ["A", "A_vix", "A_B", "A_B_C"]
     etiquettes_ens = ["A (Passé)", "A + VIX/3M", "A + B (IV BBG)", "A + B + C (Dupire)"]
-    modeles = ["ridge", "foret", "xgboost"]
-    couleurs = {"ridge": "#16324A", "foret": "#087F83", "xgboost": "#C9731C"}
+    modeles = ["har", "ridge", "foret", "xgboost"]
+    couleurs = {"har": "#6C3483", "ridge": "#16324A", "foret": "#087F83", "xgboost": "#C9731C"}
     x = np.arange(len(ensembles))
-    largeur = 0.25
+    largeur = 0.2
 
     garch_row = scores_df[(scores_df.ensemble == "reference") & (scores_df.modele == "garch")].iloc[0]
     pers_row = scores_df[(scores_df.ensemble == "reference") & (scores_df.modele == "persistance")].iloc[0]
@@ -140,13 +146,13 @@ def tracer_figures(scores_df, trajectoires_bt, shap_abc):
         (axes[1], "mae_vol_points", "MAE volatilité (points de %, 2020–2025)",
          garch_row.mae_vol_points, pers_row.mae_vol_points),
     ):
-        noms_mod = {"ridge": "Ridge", "foret": "Forêt", "xgboost": "XGBoost"}
+        noms_mod = {"har": "HAR", "ridge": "Ridge", "foret": "Forêt", "xgboost": "XGBoost"}
         for i, mod in enumerate(modeles):
             vals = [
                 scores_df.loc[(scores_df.ensemble == e) & (scores_df.modele == mod), metrique].iloc[0]
                 for e in ensembles
             ]
-            axe.bar(x + (i - 1) * largeur, vals, width=largeur, label=noms_mod[mod], color=couleurs[mod])
+            axe.bar(x + (i - 1.5) * largeur, vals, width=largeur, label=noms_mod[mod], color=couleurs[mod])
         axe.axhline(ref_g, color="#2E7D4F", linestyle="--", linewidth=1.4, label="GARCH(1,1)")
         axe.axhline(ref_p, color="#5F7381", linestyle=":", linewidth=1.3, label="Persistance")
         axe.set_xticks(x, etiquettes_ens, rotation=12)
@@ -161,10 +167,9 @@ def tracer_figures(scores_df, trajectoires_bt, shap_abc):
     styles = {
         "panier_60_40": ("60/40 passif (100 %)", "#22313F", "-", 1.5),
         "garch": ("GARCH(1,1)", "#2E7D4F", "--", 1.3),
-        "A__ridge": ("A · Ridge", "#B23A48", "-.", 1.2),
-        "A_B__xgboost": ("A + B · XGBoost", "#087F83", "-", 1.6),
-        "A_B_C__xgboost": ("A + B + C · XGBoost", "#C9731C", "-", 1.4),
-        "A_B_C__ridge_duan": ("A + B + C · Ridge (Duan)", "#6C3483", ":", 1.4),
+        "A__har": ("A · HAR", "#B23A48", "-.", 1.2),
+        "A_B__har": ("A + B · HAR", "#6C3483", "-", 1.6),
+        "A_B_C__har": ("A + B + C · HAR", "#C9731C", ":", 1.4),
     }
     for cle, (label, col, ls, lw) in styles.items():
         if cle not in trajectoires_bt:
@@ -269,20 +274,18 @@ def main() -> None:
             cle = f"{nom_ens}__{nom_mod}"
             preds_sous_periodes[cle] = pred
             vols_bt[cle] = np.sqrt(preds_bt[nom_mod])
-            if (nom_ens, nom_mod) in {("A_B", "ridge"), ("A_B_C", "ridge")}:
-                vols_bt[f"{cle}_duan"] = np.sqrt(info["facteur_duan_train"] * preds_bt[nom_mod])
 
-            pred_smear = info["facteur_duan_train"] * pred
-            sc_smear = scores_prevision(y.loc[test_2012], pred_smear)
+            # Diagnostic : la même prévision sans la correction de Duan (exp seul).
+            sc_brut = scores_prevision(y.loc[test_2012], pred / info["facteur_duan_train"])
             lignes_smearing.append({
                 "ensemble": nom_ens,
                 "modele": nom_mod,
                 "facteur_duan_train": info["facteur_duan_train"],
-                "qlike_exp": sc["qlike"],
-                "qlike_smearing": sc_smear["qlike"],
-                "gain_qlike": sc["qlike"] - sc_smear["qlike"],
-                "mae_exp": sc["mae_vol_points"],
-                "mae_smearing": sc_smear["mae_vol_points"],
+                "qlike_exp_seul": sc_brut["qlike"],
+                "qlike_duan": sc["qlike"],
+                "gain_qlike": sc_brut["qlike"] - sc["qlike"],
+                "mae_exp_seul": sc_brut["mae_vol_points"],
+                "mae_duan": sc["mae_vol_points"],
             })
 
     scores_2012_df = pd.DataFrame(lignes_scores).sort_values("qlike").reset_index(drop=True)
@@ -364,9 +367,9 @@ def main() -> None:
 
     strats_sens = [
         "panier_60_40", "garch", "ewma", "persistance",
-        "A__ridge", "A__xgboost", "A_vix__ridge", "A_vix__xgboost",
-        "A_B__ridge", "A_B__ridge_duan", "A_B__foret", "A_B__xgboost",
-        "A_B_C__ridge", "A_B_C__ridge_duan", "A_B_C__foret", "A_B_C__xgboost",
+        "A__har", "A__ridge", "A__xgboost", "A_vix__har", "A_vix__ridge", "A_vix__xgboost",
+        "A_B__har", "A_B__ridge", "A_B__foret", "A_B__xgboost",
+        "A_B_C__har", "A_B_C__ridge", "A_B_C__foret", "A_B_C__xgboost",
     ]
     lignes_sens = []
     for pas, lib_pas in ((1, "quotidien"), (HORIZON, "21_seances")):
@@ -389,10 +392,10 @@ def main() -> None:
         **{col: "C" for col in c.columns},
     }
     resume_ab, _ = extraire_shap_et_importances(
-        modeles_par_ensemble["A_B"], ensembles_2012["A_B"].loc[test_2012], familles
+        modeles_par_ensemble["A_B"], transformer_variables(ensembles_2012["A_B"].loc[test_2012]), familles
     )
     resume_abc, shap_abc_df = extraire_shap_et_importances(
-        modeles_par_ensemble["A_B_C"], ensembles_2012["A_B_C"].loc[test_2012], familles
+        modeles_par_ensemble["A_B_C"], transformer_variables(ensembles_2012["A_B_C"].loc[test_2012]), familles
     )
     ecrire_csv(resume_ab, SORTIE / "importances_shap_AB.csv", index_label=None)
     ecrire_csv(resume_abc, SORTIE / "importances_shap_ABC.csv", index_label=None)
@@ -426,12 +429,12 @@ def main() -> None:
 
     print("\n3. Scores par sous-période (QLIKE et MAE en points de volatilité)")
     sel_sp = sous_periodes_df[sous_periodes_df.strategie.isin(
-        ["garch", "persistance", "A__ridge", "A_vix__ridge", "A_vix__xgboost",
-         "A_B__ridge", "A_B__xgboost", "A_B_C__ridge", "A_B_C__xgboost"]
+        ["garch", "persistance", "A__har", "A_vix__har", "A_B__har", "A_B_C__har",
+         "A__ridge", "A_B__ridge", "A_B_C__ridge", "A_B__xgboost", "A_B_C__xgboost"]
     )]
     print(sel_sp.pivot(index="strategie", columns="periode", values=["qlike", "mae_vol_points"]).round(3).to_string())
 
-    print("\n4. Diagnostic de retransformation de Duan (estimé sur l'apprentissage)")
+    print("\n4. Effet de la correction de Duan (appliquée à toutes les prévisions, comparée à exp seul)")
     print(smearing_df.round(4).to_string(index=False))
 
     print("\n5. Backtest quotidien (2020–2025, 5 pb de frais)")

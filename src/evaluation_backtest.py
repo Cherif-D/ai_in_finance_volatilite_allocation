@@ -1,11 +1,24 @@
-"""Fonctions d'évaluation, de calibration purgée, de backtest et d'interprétation SHAP."""
+"""Fonctions d'évaluation, de calibration purgée, de backtest et d'interprétation SHAP.
+
+Spécification des modèles (corrigée le 05/12/2026) :
+
+- les modèles apprennent log(y), avec y la variance réalisée future ; leurs variables
+  d'échelle « variance » ou « volatilité » sont donc passées au logarithme
+  (``transformer_variables``), sinon un modèle linéaire extrapole les pics de crise
+  et l'exponentielle fait exploser la prévision ;
+- repasser de log(y) à y par exp() donne la médiane, pas l'espérance, donc sous-estime
+  la variance : chaque prévision est multipliée par le facteur de Duan (1983), estimé
+  sur l'apprentissage seul ;
+- un modèle HAR (Corsi, 2009) en logarithme sert de modèle linéaire de référence, avec les
+  variables d'options de l'ensemble en plus (``colonnes_har``).
+"""
 import numpy as np
 import pandas as pd
 import xgboost as xgb
 from scipy.optimize import minimize
 from scipy.signal import lfilter
 from sklearn.ensemble import RandomForestRegressor
-from sklearn.linear_model import Ridge
+from sklearn.linear_model import LinearRegression, Ridge
 from sklearn.metrics import r2_score
 from sklearn.model_selection import ParameterGrid
 from sklearn.pipeline import make_pipeline
@@ -13,7 +26,57 @@ from sklearn.preprocessing import StandardScaler
 
 from portefeuille.config import HORIZON, POIDS_IEF, POIDS_SPY, SEANCES_PAR_AN
 
+# Variables d'échelle « variance » (en décimal annualisé) : passées au logarithme.
+PREFIXES_VARIANCE = ("var_", "semivar_")
+# Volatilités en % (IV Bloomberg, volatilité locale, indices VIX) : passées en log-variance.
+PREFIXES_VOLATILITE = ("iv_", "vl_")
+COLONNES_VIX = ("vix9d", "vix", "vix3m", "vix6m")
+# Modèle HAR : composantes hebdomadaire, mensuelle et trimestrielle, puis variables d'options.
+COLONNES_HAR = ("var_panier_5", "var_panier_21", "var_panier_63")
+COLONNES_HAR_OPTIONS = ("vix", "iv_30j_100spot_pct", "pente_60j_30j_points", "skew_30j_points",
+                        "vl_30j_100spot_pct", "skew_vl_30j_points")
+
+
+def transformer_variables(X: pd.DataFrame) -> pd.DataFrame:
+    """Met les variables sur l'échelle de la cible, log(variance).
+
+        variance v (var_*, semivar_*)        →  ln(max(v, 10⁻⁸))
+        volatilité σ en % (iv_*, vl_*, VIX)   →  ln((σ / 100)²), une log-variance
+
+    Les autres variables (rendements, corrélations, skews, pentes, indice SKEW) gardent leur
+    échelle : elles peuvent être négatives et ne sont pas des variances. Le plancher 10⁻⁸
+    protège des fenêtres de 5 séances sans baisse (semi-variance nulle).
+    """
+    resultat = X.copy()
+    for colonne in X.columns:
+        if colonne.startswith(PREFIXES_VARIANCE):
+            resultat[colonne] = np.log(X[colonne].clip(lower=1e-8))
+        elif colonne.startswith(PREFIXES_VOLATILITE) or colonne in COLONNES_VIX:
+            resultat[colonne] = np.log((X[colonne] / 100.0) ** 2)
+    return resultat
+
+
+def colonnes_har(colonnes) -> list[str]:
+    """Colonnes du HAR : les trois variances du panier, plus les variables d'options présentes."""
+    return [c for c in (*COLONNES_HAR, *COLONNES_HAR_OPTIONS) if c in colonnes]
+
+
+def facteur_duan(log_y_train: pd.Series, log_pred_train: np.ndarray) -> float:
+    """Facteur de retransformation de Duan, estimé sur l'apprentissage.
+
+        f = moyenne_i exp(ln y_i − ln ŷ_i)        prévision corrigée = f · exp(ln ŷ)
+
+    Si les résidus en logarithme ont une variance s², f ≈ exp(s²/2) > 1 : sans lui,
+    exp(ln ŷ) estime la médiane de y, plus basse que sa moyenne.
+    """
+    return float(np.mean(np.exp(np.asarray(log_y_train) - np.asarray(log_pred_train))))
+
+
 GRILLES_MODELES = {
+    "har": (
+        lambda p: LinearRegression(),
+        {},
+    ),
     "ridge": (
         lambda p: make_pipeline(StandardScaler(), Ridge(**p)),
         {"alpha": [0.1, 1., 10., 100., 300., 1000., 3000., 10000., 30000.]},
@@ -133,12 +196,24 @@ def calibrer_et_prevoir(
     decoupages: list[tuple[str, pd.DatetimeIndex, pd.DatetimeIndex]],
     X_backtest: pd.DataFrame | None = None,
 ) -> tuple[dict, pd.DataFrame, pd.DataFrame | None, dict]:
-    """Calibre Ridge, Forêt aléatoire et XGBoost sur log(y) par QLIKE croissante purgée."""
+    """Calibre HAR, Ridge, Forêt aléatoire et XGBoost sur log(y) par QLIKE croissante purgée.
+
+    Les variables passent par ``transformer_variables`` ; le HAR n'en garde que
+    ``colonnes_har``. Chaque prévision, en validation comme en test, est
+    f · exp(ln ŷ), avec f le facteur de Duan de l'apprentissage du pli : la sélection des
+    hyperparamètres porte donc sur les prévisions réellement utilisées.
+
+    Retourne les modèles ajustés, les prévisions de variance (corrigées) sur le test et
+    sur ``X_backtest``, et pour chaque modèle ses paramètres, sa QLIKE de validation, son
+    facteur de Duan et ses colonnes.
+    """
     if (not X.index.equals(y.index) or not X.columns.is_unique
             or not np.isfinite(X.to_numpy()).all()
             or not np.isfinite(y).all() or not (y > 0).all()):
         raise ValueError("Les variables et les cibles d'apprentissage doivent être alignées et finies.")
     log_y = np.log(y)
+    X = transformer_variables(X)
+    X_backtest = transformer_variables(X_backtest) if X_backtest is not None else None
     folds = decoupages[:-1]
     _, entrainement, test = decoupages[-1]
 
@@ -153,13 +228,16 @@ def calibrer_et_prevoir(
         valides_bt = np.isfinite(X_backtest).all(axis=1)
 
     for nom, (construire, grille) in GRILLES_MODELES.items():
+        colonnes = colonnes_har(X.columns) if nom == "har" else list(X.columns)
+        Xm = X[colonnes]
         candidats = []
         essais = []
         for params in ParameterGrid(grille):
             morceaux = []
             for periode, train, validation in folds:
-                modele = construire(params).fit(X.loc[train], log_y.loc[train])
-                predit = pd.Series(np.exp(modele.predict(X.loc[validation])), index=validation)
+                modele = construire(params).fit(Xm.loc[train], log_y.loc[train])
+                f = facteur_duan(log_y.loc[train], modele.predict(Xm.loc[train]))
+                predit = pd.Series(f * np.exp(modele.predict(Xm.loc[validation])), index=validation)
                 morceaux.append(predit)
                 essais.append({"periode": periode, "parametres": str(params), **params,
                                **scores_prevision(y.loc[validation], predit)})
@@ -170,22 +248,21 @@ def calibrer_et_prevoir(
             candidats.append((qlike_cv, params))
 
         cv_qlike, meilleurs_params = min(candidats, key=lambda c: c[0])
-        modele = construire(meilleurs_params).fit(X.loc[entrainement], log_y.loc[entrainement])
+        modele = construire(meilleurs_params).fit(Xm.loc[entrainement], log_y.loc[entrainement])
         modeles_ajustes[nom] = modele
-
-        pred_log_train = modele.predict(X.loc[entrainement])
-        facteur_duan = float(np.mean(np.exp(log_y.loc[entrainement] - pred_log_train)))
-        predictions_test[nom] = np.exp(modele.predict(X.loc[test]))
+        f = facteur_duan(log_y.loc[entrainement], modele.predict(Xm.loc[entrainement]))
+        predictions_test[nom] = f * np.exp(modele.predict(Xm.loc[test]))
 
         if X_backtest is not None:
             serie_bt = pd.Series(np.nan, index=X_backtest.index, dtype=float)
-            serie_bt.loc[valides_bt] = np.exp(modele.predict(X_backtest.loc[valides_bt]))
+            serie_bt.loc[valides_bt] = f * np.exp(modele.predict(X_backtest.loc[valides_bt, colonnes]))
             predictions_bt[nom] = serie_bt
 
         infos_retenus[nom] = {
             "parametres": meilleurs_params,
             "cv_qlike": float(cv_qlike),
-            "facteur_duan_train": facteur_duan,
+            "facteur_duan_train": f,
+            "colonnes": colonnes,
             "essais": essais,
         }
 
