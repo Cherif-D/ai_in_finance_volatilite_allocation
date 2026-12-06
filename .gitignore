@@ -36,6 +36,13 @@ service-account*.json
 # Supports de cours des enseignants (non republiés)
 Course 6 Project.pdf
 
+# Diapositives de la soutenance : elles montrent des données Bloomberg, envoyées par e-mail, jamais publiées
+docs/slides/
+
+# Classeurs et fichiers Parquet : données privées (Bloomberg, liste des groupes du cours)
+*.xlsx
+*.parquet
+
 # Local Claude Code settings and scratch work
 .claude/
 tmp/

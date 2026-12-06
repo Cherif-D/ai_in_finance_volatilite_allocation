@@ -48,7 +48,6 @@ Cette suite prolonge `scripts/05_baseline.py` en comparant sur dates communes le
 Avant d'exécuter le script ou le notebook, placer les deux fichiers privés Bloomberg dans `data/prepare/` (`variables_B.csv` et `variables_C.csv`, ignorés par `.gitignore`). Depuis la racine du dépôt :
 
 ```powershell
-.venv\Scripts\python.exe -m pip install notebook ipykernel
 .venv\Scripts\python.exe -m unittest discover -s tests -v
 .venv\Scripts\python.exe scripts/06_evaluation_backtest_shap.py
 ```

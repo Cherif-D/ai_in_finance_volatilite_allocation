@@ -15,6 +15,7 @@
 - **Enseignants :** Nicolas De Roux et Mohamed EL FAKIR
 - **Date de rendu :** 6 décembre 2026
 - **Soutenance :** 9 décembre 2026, de 9 h 15 à 9 h 30
+- **Diapositives :** envoyées aux enseignants par e-mail. Elles ne sont pas publiées ici, car elles montrent des données Bloomberg dont la diffusion est interdite.
 
 ---
 
@@ -174,7 +175,7 @@ Toutes les variables sont numériques et forment une **série temporelle quotidi
 - **B apporte nettement plus que A :** à modèle égal, les options font baisser la QLIKE de 25 % (HAR : 0,682 → 0,509).
 - **Avec les options, un modèle linéaire simple rejoint GARCH** et le dépasse légèrement sur le test, surtout pendant le krach de 2020. L'écart est faible, et GARCH restait meilleur sur la validation 2015–2019.
 - **C n'apporte rien de plus que B.** La forêt et XGBoost restent en dessous : un arbre ne prévoit pas de volatilité plus haute que celles vues en 2012–2019.
-- **Backtest :** les stratégies pilotées par les références et par le HAR ramènent le risque entre 8 et 10 % (contre 12,6 % pour le 60/40 fixe) et réduisent la perte maximale (−13 à −19 %, contre −21 %). Les arbres et le Ridge sur A prévoient un risque trop bas et restent presque toujours investis : ils se comportent comme le 60/40 fixe. Le Sharpe reste proche de celui du 60/40 fixe (0,52 à 0,59, contre 0,55) ; GARCH a le meilleur (0,59).
+- **Backtest :** les stratégies pilotées par les références et par le HAR ramènent le risque entre 8 et 10 % environ (contre 12,6 % pour le 60/40 fixe) et réduisent la perte maximale (−13 à −19 %, contre −21 %). XGBoost (sauf avec le VIX) et le Ridge sur A prévoient un risque trop bas et restent investis à plus de 99 % : ils se comportent comme le 60/40 fixe. Les forêts restent investies à 94–95 % (risque de 11 à 12 %). Le Sharpe reste proche de celui du 60/40 fixe (0,52 à 0,59, contre 0,55) ; GARCH a le meilleur (0,59).
 - **Rééquilibrer tous les 21 jours au lieu de chaque jour :** la part investie ne change plus qu'une fois par mois, ce qui limite les frais. Pour GARCH, ils passent de 40,6 à 8,1 points de base par an ; son Sharpe monte à 0,63 et sa perte maximale tombe à −16 % (contre 0,55 et −21 % pour le 60/40 fixe). Le gain n'est pas général : pour le HAR avec les options (A + B), le Sharpe baisse (0,54 → 0,47). Résultats dans `data/modeles/evaluation_complete/backtest_21j_5pb.csv`.
 
 ---
@@ -192,7 +193,7 @@ Toutes les variables sont numériques et forment une **série temporelle quotidi
 │   ├── controles/              résultats des contrôles de qualité
 │   └── modeles/                scores, prévisions et backtests (recréés par les scripts 05 et 06, hors dépôt)
 ├── docs/
-│   ├── pdf/                    document de passation (28 pages) et propositions du projet
+│   ├── pdf/                    document de passation (28 pages, état au 24 novembre) et propositions du projet ; les rapports des 1er et 2 décembre (Baseline_*, Evaluation_backtest_*) datent de l'ancienne version des modèles
 │   └── latex/                  source du document et script de ses figures
 ├── notebooks/                  exploration des données (étape 2)
 ├── selected_approach/          modèle retenu, évaluation et backtest
@@ -248,7 +249,7 @@ Pour refaire les modèles, l'évaluation et le backtest (résultats dans `data/m
 .\.venv\Scripts\python.exe scripts/06_evaluation_backtest_shap.py   # A, A + VIX, A + B, A + B + C : demande B et C
 ```
 
-Les notebooks (`notebooks/01_exploration_donnees.ipynb`, `selected_approach/02_evaluation_backtest_interpretation.ipynb`) s'ouvrent dans VS Code ou Jupyter avec le noyau Python de `.venv`.
+Les notebooks (`notebooks/01_exploration_donnees.ipynb`, `selected_approach/02_evaluation_backtest_interpretation.ipynb`) s'ouvrent dans VS Code avec le noyau Python de `.venv` (ou dans Jupyter, à installer à part). Dans la version publiée du notebook d'exploration, les sorties qui montrent des données Bloomberg ont été retirées ; elles reviennent en le relançant avec les classeurs privés.
 
 Pour charger les données dans un notebook :
 
