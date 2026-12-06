@@ -20,4 +20,7 @@ xgboost==3.2.0
 matplotlib==3.11.2           # graphiques de calibration et de prévision
 seaborn==0.13.2              # graphiques du notebook d'exploration (étape 2)
 
+# --- Notebooks (VS Code ou Jupyter) ---
+ipykernel==7.4.0             # noyau Python des notebooks ; installe aussi IPython
+
 # Le document de passation (docs/latex/) se compile avec XeLaTeX, installé hors de Python.
