@@ -43,8 +43,7 @@ docs/slides/
 *.xlsx
 *.parquet
 
-# Local Claude Code settings and scratch work
-.claude/
+# Scratch work
 tmp/
 
 # Fichiers intermédiaires de compilation LaTeX
